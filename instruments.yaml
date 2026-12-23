@@ -83,6 +83,20 @@ instruments:
     econ_class: equity_sg
     risk_mode: market_total_return
     wht: 0.00
+  D05:
+    yahoo: "D05.SI"
+    quote_ccy: SGD
+    econ_ccy: SGD
+    econ_class: equity_sg
+    risk_mode: market_total_return
+    wht: 0.00
+  O39:
+    yahoo: "O39.SI"
+    quote_ccy: SGD
+    econ_ccy: SGD
+    econ_class: equity_sg
+    risk_mode: market_total_return
+    wht: 0.00
   SOL:
     yahoo: "SOL-USD"
     quote_ccy: USD
@@ -111,7 +125,7 @@ instruments:
     econ_ccy: SGD
     econ_class: mmf_sgd
     risk_mode: constant_yield_fx
-    carry_apr: 0.0280
+    carry_apr: 0.0150
     nav_vol_ann: 0.002
   USD-IBKR:
     yahoo: null
