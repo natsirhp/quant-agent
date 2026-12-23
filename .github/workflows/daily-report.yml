@@ -1,16 +1,28 @@
 name: Daily portfolio report
 
-# Every morning: read the Investment_Tracker Google Sheet, have Claude Code (on your
-# Claude Pro/Max subscription) analyse it with today's market news, send it to Telegram.
+# Every morning (05:47 WIB): fetch the Investment_Tracker Google Sheet, run deterministic
+# quant analytics + charts, synthesize news/catalysts with Claude Code (Daily Brief on
+# Mon-Sat WIB, Weekly Quant Deep-Dive on Sunday WIB), and deliver to Telegram.
 
 on:
   schedule:
     # 22:47 UTC = 05:47 WIB (Jakarta), after the US close. Edit to taste: https://crontab.guru
     - cron: "47 22 * * *"
-  workflow_dispatch: {}   # "Run workflow" button for a manual run
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Report mode (auto runs weekly deep-dive on Sunday WIB)"
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - daily
+          - weekly
 
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 jobs:
@@ -25,20 +37,100 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python packages
-        run: pip install -r requirements.txt pandas numpy scipy matplotlib yfinance
+        run: pip install -r requirements.txt
+
+      - name: Prepare workspace directories
+        run: mkdir -p work out state
+
+      - name: Restore previous quant-state snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_IDS=$(gh run list \
+            --repo "${{ github.repository }}" \
+            --branch "${{ github.ref_name }}" \
+            --workflow=daily-report.yml \
+            --status=success \
+            --limit=5 \
+            --json databaseId \
+            --jq '.[].databaseId' || true)
+          RESTORED_RUN_ID=""
+          for RUN_ID in $RUN_IDS; do
+            if gh run download "$RUN_ID" \
+              --repo "${{ github.repository }}" \
+              -n quant-state \
+              -D state 2>/dev/null; then
+              if [ -f state/daily_snapshot.json ]; then
+                RESTORED_RUN_ID="$RUN_ID"
+                break
+              fi
+            fi
+          done
+          if [ -n "$RESTORED_RUN_ID" ] && [ -f state/daily_snapshot.json ]; then
+            cp state/daily_snapshot.json work/prev_snapshot.json
+            echo "Restored previous snapshot from run $RESTORED_RUN_ID"
+          else
+            echo "No prior quant-state snapshot found; starting fresh"
+          fi
+
+      - name: Resolve report mode (WIB cadence)
+        env:
+          INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
+        run: |
+          MODE="${INPUT_MODE:-auto}"
+          if [ "$MODE" = "auto" ] || [ -z "$MODE" ]; then
+            WIB_DOW=$(TZ=Asia/Jakarta date +%u)
+            if [ "$WIB_DOW" = "7" ]; then
+              MODE="weekly"
+            else
+              MODE="daily"
+            fi
+          fi
+          case "$MODE" in
+            daily|weekly) ;;
+            *) MODE="daily" ;;
+          esac
+          echo "REPORT_MODE=$MODE" >> "$GITHUB_ENV"
+          echo "Resolved REPORT_MODE=$MODE (WIB weekday=$(TZ=Asia/Jakarta date +%u))"
 
       - name: Read the Google Sheet
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
-        run: python fetch_sheet.py work/portfolio.md
+        run: python fetch_sheet.py work/portfolio.md --json work/portfolio.json
+
+      - name: Run deterministic quant analytics
+        run: |
+          if [ -f work/prev_snapshot.json ]; then
+            python analytics.py \
+              --portfolio work/portfolio.json \
+              --instruments instruments.yaml \
+              --out-json work/quant_summary.json \
+              --out-md work/analytics_summary.md \
+              --snapshot-out state/daily_snapshot.json \
+              --prev-snapshot work/prev_snapshot.json \
+              --mode "$REPORT_MODE"
+          else
+            python analytics.py \
+              --portfolio work/portfolio.json \
+              --instruments instruments.yaml \
+              --out-json work/quant_summary.json \
+              --out-md work/analytics_summary.md \
+              --snapshot-out state/daily_snapshot.json \
+              --mode "$REPORT_MODE"
+          fi
+
+      - name: Generate phone-readable charts
+        run: python charts.py --summary work/quant_summary.json --out-dir out --mode "$REPORT_MODE"
 
       - name: Write the report with Claude Code
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
-            Read prompts/daily-report.md and follow it exactly.
+            The resolved report mode for this run is "${{ env.REPORT_MODE }}".
+            If REPORT_MODE is "weekly", read prompts/weekly-report.md and follow it exactly.
+            Otherwise, read prompts/daily-report.md and follow it exactly.
           claude_args: |
             --model claude-opus-5-5
             --max-turns 80
@@ -58,3 +150,11 @@ jobs:
           path: out/
           if-no-files-found: ignore
           retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: quant-state
+          path: state/daily_snapshot.json
+          if-no-files-found: ignore
+          retention-days: 90
