@@ -1,5 +1,11 @@
 anthropic>=2.11.0
-requests
-google-auth
-openpyxl
-pyyaml
+requests>=2.31.0
+curl_cffi>=0.10.0
+google-auth>=2.23.0
+openpyxl>=3.1.2
+pyyaml>=6.0.1
+pandas>=2.2.0
+numpy>=1.26.0
+scipy>=1.12.0
+matplotlib>=3.8.0
+yfinance>=0.2.40

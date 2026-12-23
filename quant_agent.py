@@ -21,13 +21,17 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
-import anthropic
 import requests
-import yaml
+
+if TYPE_CHECKING:
+    import anthropic
 
 ROOT = Path(__file__).resolve().parent
 LOCK_AGENT = "./agents/quant-analyst/agent.md"
@@ -35,6 +39,7 @@ LOCK_ENV = "./agents/quant-analyst/environment.yaml"
 OUT_DIR = ROOT / "out"
 MA_BETA = "managed-agents-2026-04-01"
 TELEGRAM_LIMIT = 4096
+WIB_TZ = ZoneInfo("Asia/Jakarta")
 
 RUBRIC = """# Daily quant report rubric
 - /mnt/session/outputs/report.md, telegram.txt and chart.png all exist
@@ -51,6 +56,8 @@ RUBRIC = """# Daily quant report rubric
 # ---------------------------------------------------------------- setup ----
 
 def load_config() -> dict:
+    import yaml
+
     return yaml.safe_load((ROOT / "config.yaml").read_text())
 
 
@@ -167,28 +174,161 @@ def download_outputs(client: anthropic.Anthropic, session_id: str) -> dict[str, 
 
 # ------------------------------------------------------------- telegram ----
 
+_BOT_TOKEN_PATH_RE = re.compile(r"/bot[^/\s]+/")
+_BOT_TOKEN_RAW_RE = re.compile(r"\bbot\d+:[A-Za-z0-9_-]+\b")
+
+
+def sanitize_token(message: str, token: str | None = None) -> str:
+    """Strip Telegram bot tokens from error/log messages."""
+    cleaned = message
+    if token:
+        cleaned = cleaned.replace(token, "[REDACTED]")
+    cleaned = _BOT_TOKEN_PATH_RE.sub("/bot[REDACTED]/", cleaned)
+    cleaned = _BOT_TOKEN_RAW_RE.sub("bot[REDACTED]", cleaned)
+    return cleaned
+
+
+def wib_today_str(now_utc: dt.datetime | None = None) -> str:
+    """Return YYYY-MM-DD in Asia/Jakarta (WIB, UTC+7)."""
+    if now_utc is None:
+        now_utc = dt.datetime.now(dt.timezone.utc)
+    elif now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=dt.timezone.utc)
+    return now_utc.astimezone(WIB_TZ).date().isoformat()
+
+
+def split_telegram_text(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
+    """Split text into chunks <= limit along paragraph, line, or whitespace boundaries."""
+    if limit <= 0:
+        raise ValueError(f"limit must be positive, got {limit}")
+    if not text or not text.strip():
+        return []
+    if len(text) <= limit:
+        return [text.rstrip()]
+
+    chunks: list[str] = []
+    n = len(text)
+    start = 0
+    while start < n:
+        if n - start <= limit:
+            tail = text[start:].rstrip()
+            if tail.strip():
+                chunks.append(tail)
+            break
+
+        end = start + limit
+        if not text[start:end].strip():
+            while start < n and text[start].isspace():
+                start += 1
+            continue
+
+        split_end: int | None = None
+        next_start: int | None = None
+
+        # 1. Paragraph boundary (\n\n) at or before `end`
+        if text[end : end + 2] == "\n\n" and text[start:end].strip():
+            split_end, next_start = end, end + 2
+        elif end - 1 > start and text[end - 1 : end + 1] == "\n\n" and text[start : end - 1].strip():
+            split_end, next_start = end - 1, end + 1
+        else:
+            p_idx = text.rfind("\n\n", start + 1, end)
+            if p_idx > start and text[start:p_idx].strip():
+                split_end, next_start = p_idx, p_idx + 2
+
+        # 2. Line boundary (\n) at or before `end`
+        if split_end is None:
+            if text[end] == "\n" and text[start:end].strip():
+                split_end, next_start = end, end + 1
+            else:
+                l_idx = text.rfind("\n", start + 1, end)
+                if l_idx > start and text[start:l_idx].strip():
+                    split_end, next_start = l_idx, l_idx + 1
+
+        # 3. Whitespace boundary at or before `end`
+        if split_end is None:
+            if text[end].isspace() and text[start:end].strip():
+                split_end, next_start = end, end + 1
+            else:
+                w_idx = max(text.rfind(" ", start + 1, end), text.rfind("\t", start + 1, end))
+                if w_idx > start and text[start:w_idx].strip():
+                    split_end, next_start = w_idx, w_idx + 1
+
+        # 4. Hard slice fallback (single unbroken token/line > limit)
+        if split_end is None or next_start is None:
+            if text[start].isspace():
+                while start < n and text[start].isspace():
+                    start += 1
+                continue
+            split_end, next_start = end, end
+        else:
+            while next_start < n and text[next_start].isspace():
+                next_start += 1
+
+        chunk = text[start:split_end].rstrip()
+        if chunk.strip():
+            chunks.append(chunk)
+        start = next_start
+
+    return chunks
+
+
 def telegram(method: str, **kwargs) -> None:
     token = os.environ["TELEGRAM_BOT_TOKEN"]
-    r = requests.post(f"https://api.telegram.org/bot{token}/{method}", timeout=60, **kwargs)
-    if r.status_code != 200 or not r.json().get("ok"):
-        # Don't echo the URL: it contains the token.
-        raise RuntimeError(f"Telegram {method} failed: {r.status_code} {r.text[:300]}")
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    try:
+        r = requests.post(url, timeout=60, **kwargs)
+    except Exception as exc:
+        raise RuntimeError(
+            sanitize_token(f"Telegram {method} request error: {exc}", token)
+        ) from None
+
+    ok = False
+    if r.status_code == 200:
+        try:
+            ok = bool(r.json().get("ok"))
+        except ValueError:
+            ok = False
+    if r.status_code != 200 or not ok:
+        body = sanitize_token(r.text[:300], token)
+        raise RuntimeError(f"Telegram {method} failed: {r.status_code} {body}")
 
 
-def send_to_telegram(text: str, files: dict[str, Path]) -> None:
+def send_to_telegram(text: str, files: dict[str, Path], dry_run: bool = False) -> dict:
+    chunks = split_telegram_text(text, TELEGRAM_LIMIT)
+    png_names = sorted(name for name in files if name.lower().endswith(".png"))
+    doc_name = f"portfolio-report-{wib_today_str()}.md" if "report.md" in files else None
+
+    summary = {
+        "dry_run": dry_run,
+        "text_chars": len(text),
+        "chunk_count": len(chunks),
+        "chunk_sizes": [len(c) for c in chunks],
+        "photos": png_names,
+        "document": doc_name,
+    }
+
+    if dry_run:
+        print(json.dumps(summary, indent=2))
+        return summary
+
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
-    for i in range(0, len(text), TELEGRAM_LIMIT):
-        telegram("sendMessage", data={"chat_id": chat_id, "text": text[i:i + TELEGRAM_LIMIT],
-                                      "disable_web_page_preview": "true"})
-    for name, path in files.items():
-        if name.endswith(".png"):
-            with path.open("rb") as fh:
-                telegram("sendPhoto", data={"chat_id": chat_id}, files={"photo": (name, fh)})
-    if "report.md" in files:
+    for chunk in chunks:
+        telegram(
+            "sendMessage",
+            data={"chat_id": chat_id, "text": chunk, "disable_web_page_preview": "true"},
+        )
+    for name in png_names:
+        with files[name].open("rb") as fh:
+            telegram("sendPhoto", data={"chat_id": chat_id}, files={"photo": (name, fh)})
+    if doc_name is not None:
         with files["report.md"].open("rb") as fh:
-            telegram("sendDocument", data={"chat_id": chat_id, "caption": "Full report"},
-                     files={"document": (f"portfolio-report-{dt.date.today()}.md", fh)})
+            telegram(
+                "sendDocument",
+                data={"chat_id": chat_id, "caption": "Full report"},
+                files={"document": (doc_name, fh)},
+            )
     print("Sent to Telegram.")
+    return summary
 
 
 # ------------------------------------------------------------------ cli ----
@@ -203,18 +343,21 @@ def main() -> None:
     a.add_argument("--send", action="store_true", help="also send the answer to Telegram")
     s = sub.add_parser("send", help="send an existing report folder (telegram.txt, *.png, report.md) to Telegram")
     s.add_argument("folder")
+    s.add_argument("--dry-run", action="store_true", help="validate payload and print summary without calling Telegram API")
     args = p.parse_args()
 
     if args.cmd == "send":  # used by the subscription (Claude Code) workflow; no API key needed
         folder = Path(args.folder)
         files = {f.name: f for f in sorted(folder.glob("*")) if f.is_file()} if folder.is_dir() else {}
         if "telegram.txt" in files:
-            summary = files["telegram.txt"].read_text()
+            summary = files["telegram.txt"].read_text(encoding="utf-8")
         else:
             summary = (f"Daily portfolio report failed: no telegram.txt in {folder}/. "
                        "Check the GitHub Actions log for this run.")
-        send_to_telegram(summary, files)
+        send_to_telegram(summary, files, dry_run=args.dry_run)
         return
+
+    import anthropic
 
     cfg = load_config()
     agent_id, env_id = load_ids()
@@ -231,7 +374,7 @@ def main() -> None:
     files = download_outputs(client, session_id)
 
     if args.cmd == "daily" and not args.no_send:
-        summary = files["telegram.txt"].read_text() if "telegram.txt" in files else (
+        summary = files["telegram.txt"].read_text(encoding="utf-8") if "telegram.txt" in files else (
             "Daily quant report: the agent did not write telegram.txt.\n\n" + last_text
             + f"\n\nSession: {session_id}")
         send_to_telegram(summary, files)

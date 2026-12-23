@@ -1,0 +1,157 @@
+# Master instrument registry and portfolio configuration (no private balances or sheet IDs)
+settings:
+  base_currency: IDR
+  risk_free_rate_idr: 0.055        # Configurable IDR SBN/BI-bill benchmark (5.50% p.a.)
+  risk_free_rate_usd: 0.040        # US Fed/T-bill proxy (4.00% p.a.)
+  weekly_deep_dive_weekday: 6      # 0=Mon .. 6=Sun (Sunday WIB)
+  target_currency_weights:
+    USD: 0.55
+    SGD: 0.25
+    CHF: 0.10
+    IDR: 0.10
+  no_new_buys_currencies:
+    - CHF
+  benchmarks:
+    - id: BM_IDR_RF
+      type: constant_rate
+      rate_annual: 0.055
+      label: "IDR Risk-Free (5.5%)"
+    - id: BM_USD_CASH
+      type: fx_plus_rate
+      fx_ccy: USD
+      rate_annual: 0.040
+      label: "USD Cash + T-Bill (4.0%)"
+    - id: BM_TARGET_BASKET
+      type: weighted_proxies
+      label: "Target Basket (55/25/10/10)"
+      components:
+        SPY: 0.385       # 70% of 55% USD
+        USD_MMF: 0.165   # 30% of 55% USD
+        ES3.SI: 0.050    # 20% of 25% SGD
+        SGD_MMF: 0.200   # 80% of 25% SGD
+        CHF_CASH: 0.100  # 10% CHF
+        ABF_PROXY: 0.085 # 85% of 10% IDR
+        "^JKSE": 0.015   # 15% of 10% IDR
+
+instruments:
+  VYM:
+    yahoo: "VYM"
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: equity_us
+    risk_mode: market_total_return
+    wht: 0.15
+  HDV:
+    yahoo: "HDV"
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: equity_us
+    risk_mode: market_total_return
+    wht: 0.15
+  SPY:
+    yahoo: "SPY"
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: equity_us
+    risk_mode: market_total_return
+    wht: 0.15
+  QQQ:
+    yahoo: "QQQ"
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: equity_us
+    risk_mode: market_total_return
+    wht: 0.15
+  META:
+    yahoo: "META"
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: equity_us
+    risk_mode: market_total_return
+    wht: 0.15
+  FUSD:
+    yahoo: "FUSD.L"
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: equity_us
+    risk_mode: market_total_return
+    wht: 0.15
+  ES3:
+    yahoo: "ES3.SI"
+    quote_ccy: SGD
+    econ_ccy: SGD
+    econ_class: equity_sg
+    risk_mode: market_total_return
+    wht: 0.00
+  SOL:
+    yahoo: "SOL-USD"
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: crypto
+    risk_mode: crypto_usd
+    wht: 0.00
+  USDC:
+    yahoo: null
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: yielding_cash
+    risk_mode: constant_yield_fx
+    carry_apr: 0.0450
+  SUCOR-USD:
+    yahoo: null
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: mmf_usd
+    risk_mode: constant_yield_fx
+    carry_apr: 0.0450
+    nav_vol_ann: 0.002
+  LION-SGD:
+    yahoo: null
+    quote_ccy: SGD
+    econ_ccy: SGD
+    econ_class: mmf_sgd
+    risk_mode: constant_yield_fx
+    carry_apr: 0.0280
+    nav_vol_ann: 0.002
+  USD-IBKR:
+    yahoo: null
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: zero_cash
+    risk_mode: fx_only
+    carry_apr: 0.0000
+  SGD:
+    yahoo: null
+    quote_ccy: SGD
+    econ_ccy: SGD
+    econ_class: zero_cash
+    risk_mode: fx_only
+    carry_apr: 0.0000
+  CHF:
+    yahoo: null
+    quote_ccy: CHF
+    econ_ccy: CHF
+    econ_class: zero_cash
+    risk_mode: fx_only
+    carry_apr: 0.0000
+    no_new_buys: true
+  SUCOR-EQ:
+    yahoo: null
+    quote_ccy: IDR
+    econ_ccy: IDR
+    econ_class: equity_id
+    risk_mode: proxy_ticker
+    proxy_yahoo: "^JKSE"
+    is_proxy: true
+    carry_apr: 0.0000
+  ABF-IBIF:
+    yahoo: null
+    quote_ccy: IDR
+    econ_ccy: IDR
+    econ_class: bond_id
+    risk_mode: synthetic_bond
+    proxy_yahoo: "EMLC"
+    is_proxy: true
+    duration_years: 5.5
+    convexity: 40.0
+    ytm_apr: 0.072

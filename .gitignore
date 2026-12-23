@@ -2,3 +2,5 @@ out/
 __pycache__/
 .env
 work/
+.venv/
+.pytest_cache/
