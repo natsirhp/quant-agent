@@ -2,9 +2,10 @@
 
     python fetch_sheet.py work/portfolio.md                      # Google Sheets API v4 (.xlsx fallback)
     python fetch_sheet.py work/portfolio.md --json out.json      # explicit JSON output path
+    python fetch_sheet.py work/portfolio.md --gsheets-cli <ID>   # use connected Antigravity gsheets CLI
     python fetch_sheet.py work/portfolio.md --xlsx local.xlsx    # read a local .xlsx export instead
 
-Environment (GitHub secrets):
+Environment (service-account mode):
   GOOGLE_SERVICE_ACCOUNT_JSON  the full JSON key of a Google service account
                                that the sheet is shared with as Viewer
   GOOGLE_SHEET_ID              the ID from the sheet's URL (/spreadsheets/d/<ID>/edit)
@@ -19,6 +20,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -79,7 +81,10 @@ def _range_for_tab(tab: str) -> str:
 
 
 def is_error_token(v: Any) -> bool:
-    return isinstance(v, str) and v.strip().upper() in ERROR_TOKENS
+    if not isinstance(v, str):
+        return False
+    u = v.strip().upper()
+    return u in ERROR_TOKENS or u.startswith("#N/A ") or u.startswith("#N/A(")
 
 
 def parse_number(v: Any) -> tuple[float | int | None, str | None]:
@@ -95,7 +100,8 @@ def parse_number(v: Any) -> tuple[float | int | None, str | None]:
         if s == "":
             return None, None
         if is_error_token(s):
-            return None, s.upper()
+            u = s.upper()
+            return None, "#N/A" if u.startswith("#N/A") else u
         try:
             if re.fullmatch(r"-?\d+", s):
                 return int(s), None
@@ -1114,8 +1120,55 @@ def render_markdown(raw_tabs: dict[str, list[list[Any]]], source: str, warnings:
     return "\n".join(lines)
 
 
+def fetch_via_gsheets_cli(
+    sheet_id: str,
+) -> tuple[dict[str, list[list[Any]]], dict[str, str], str | None, list[str]]:
+    """Fetch tabs via connected Antigravity `gsheets` CLI (UNFORMATTED_VALUE JSON) in parallel."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _read_tab(tab: str) -> tuple[str, list[list[Any]] | None, str | None]:
+        rng = _range_for_tab(tab)
+        proc = subprocess.run(
+            [
+                "gsheets",
+                "readonly",
+                "read",
+                sheet_id,
+                rng,
+                "--value-render-option",
+                "UNFORMATTED_VALUE",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode != 0:
+            if tab in OPTIONAL_TABS:
+                return tab, None, f"Optional tab '{tab}' unavailable via gsheets CLI: {proc.stderr.strip()[:160]}"
+            raise RuntimeError(f"gsheets readonly read failed for tab '{tab}': {proc.stderr.strip()[:300]}")
+        try:
+            rows = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"gsheets returned non-JSON for tab '{tab}': {exc}") from None
+        if not isinstance(rows, list):
+            raise RuntimeError(f"Unexpected gsheets JSON shape for tab '{tab}': expected list")
+        return tab, rows, None
+
+    warnings: list[str] = []
+    raw_tabs: dict[str, list[list[Any]]] = {}
+    with ThreadPoolExecutor(max_workers=len(TABS)) as pool:
+        for tab, rows, warn in pool.map(_read_tab, TABS):
+            if warn:
+                warnings.append(warn)
+            if rows is not None:
+                raw_tabs[tab] = rows
+    return raw_tabs, {}, None, warnings
+
+
 def fetch_and_parse(
     xlsx_path: str | None = None,
+    gsheets_cli_id: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     warnings: list[str] = []
     cell_notes: dict[str, str] = {}
@@ -1130,6 +1183,10 @@ def fetch_and_parse(
             sys.exit(f"Failed to read local .xlsx file {xlsx_path}: {exc}")
         raw_tabs, cell_notes = parse_xlsx_bytes(data)
         source = "local_xlsx"
+    elif gsheets_cli_id:
+        raw_tabs, cell_notes, spreadsheet_locale, cli_warnings = fetch_via_gsheets_cli(gsheets_cli_id.strip())
+        warnings.extend(cli_warnings)
+        source = "gsheets_cli"
     else:
         missing = [k for k in ("GOOGLE_SERVICE_ACCOUNT_JSON", "GOOGLE_SHEET_ID") if not os.environ.get(k, "").strip()]
         if missing:
@@ -1180,12 +1237,13 @@ def main() -> None:
     p.add_argument("output", help="Markdown output path (e.g. work/portfolio.md)")
     p.add_argument("--json", dest="json_out", help="JSON output path (default: <output_stem>.json)")
     p.add_argument("--xlsx", help="Use a local .xlsx file instead of downloading from Google")
+    p.add_argument("--gsheets-cli", dest="gsheets_cli", help="Read live spreadsheet ID via connected Antigravity gsheets CLI")
     args = p.parse_args()
 
     out_md = Path(args.output)
     out_json = Path(args.json_out) if args.json_out else out_md.with_suffix(".json")
 
-    portfolio, md_text = fetch_and_parse(xlsx_path=args.xlsx)
+    portfolio, md_text = fetch_and_parse(xlsx_path=args.xlsx, gsheets_cli_id=args.gsheets_cli)
 
     out_md.parent.mkdir(parents=True, exist_ok=True)
     out_json.parent.mkdir(parents=True, exist_ok=True)

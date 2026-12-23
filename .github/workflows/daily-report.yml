@@ -1,13 +1,11 @@
 name: Daily portfolio report
 
-# Every morning (05:47 WIB): fetch the Investment_Tracker Google Sheet, run deterministic
-# quant analytics + charts, synthesize news/catalysts with Claude Code (Daily Brief on
-# Mon-Sat WIB, Weekly Quant Deep-Dive on Sunday WIB), and deliver to Telegram.
+# Primary daily/weekly narrative synthesis and Telegram delivery now run on Antigravity
+# (native 05:47 WIB Asia/Jakarta scheduled task — no Claude Code required).
+# This manual GitHub Actions workflow remains available for deterministic quant-only
+# runs (fetch_sheet.py + analytics.py + charts.py + quant-state artifact).
 
 on:
-  schedule:
-    # 22:47 UTC = 05:47 WIB (Jakarta), after the US close. Edit to taste: https://crontab.guru
-    - cron: "47 22 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -28,7 +26,7 @@ permissions:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -123,21 +121,30 @@ jobs:
       - name: Generate phone-readable charts
         run: python charts.py --summary work/quant_summary.json --out-dir out --mode "$REPORT_MODE"
 
-      - name: Write the report with Claude Code
-        uses: anthropics/claude-code-action@v1
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          prompt: |
-            The resolved report mode for this run is "${{ env.REPORT_MODE }}".
-            If REPORT_MODE is "weekly", read prompts/weekly-report.md and follow it exactly.
-            Otherwise, read prompts/daily-report.md and follow it exactly.
-          claude_args: |
-            --model claude-opus-5-5
-            --max-turns 80
-            --allowedTools "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Bash(python:*),Bash(python3:*),Bash(date:*),Bash(mkdir:*),Bash(ls:*),Bash(wc:*),Bash(cat:*)"
+      - name: Prepare deterministic report files
+        run: |
+          cp work/analytics_summary.md out/report.md
+          python -c '
+          import json
+          from pathlib import Path
+          s = json.loads(Path("work/quant_summary.json").read_text())
+          r = s.get("reconciliation", {})
+          p = s.get("performance", {})
+          meta = s.get("meta", {})
+          val = r.get("rebuilt_total_idr", 0) / 1e6
+          twr = p.get("twr_since_inception_pct")
+          twr_str = f"{twr:+.2f}%" if twr is not None else "n/a"
+          lines = [
+              f"Quant snapshot ({meta.get(\"mode\", \"daily\")}) - {meta.get(\"as_of_wib\", \"\")} (WIB)",
+              f"Rebuilt value: Rp{val:.2f}m | TWR since inception: {twr_str}",
+              "Deterministic quant run (GitHub Actions manual dispatch; full news synthesis runs on Antigravity).",
+              "Research from public data. Not investment advice.",
+          ]
+          Path("out/telegram.txt").write_text("\n\n".join(lines), encoding="utf-8")
+          '
 
       - name: Send to Telegram
-        if: always()   # on failure, still sends a short "report failed" notice
+        if: always()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
