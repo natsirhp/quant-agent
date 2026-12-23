@@ -117,7 +117,7 @@ instruments:
     econ_ccy: USD
     econ_class: mmf_usd
     risk_mode: constant_yield_fx
-    carry_apr: 0.0450
+    carry_apr: 0.0372
     nav_vol_ann: 0.002
   LION-SGD:
     yahoo: null
@@ -125,7 +125,7 @@ instruments:
     econ_ccy: SGD
     econ_class: mmf_sgd
     risk_mode: constant_yield_fx
-    carry_apr: 0.0150
+    carry_apr: 0.0139
     nav_vol_ann: 0.002
   USD-IBKR:
     yahoo: null
