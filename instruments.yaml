@@ -69,6 +69,13 @@ instruments:
     econ_class: equity_us
     risk_mode: market_total_return
     wht: 0.15
+  V:
+    yahoo: "V"
+    quote_ccy: USD
+    econ_ccy: USD
+    econ_class: equity_us
+    risk_mode: market_total_return
+    wht: 0.15
   FUSD:
     yahoo: "FUSD.L"
     quote_ccy: USD
